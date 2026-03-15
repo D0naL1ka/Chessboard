@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Шахова дошка</title>
+<style>
+  :root { --sq: 64px; }
+
+  body {
+    background: #fff;
+    font-family: serif;
+    color: #000;
+    padding: 20px;
+    text-align: center;
+  }
+
+  h1 { font-size: 1.4rem; margin-bottom: 12px; }
+
+  #game-wrapper {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  #status-bar { font-size: 1rem; min-height: 1.4em; }
+  #status-bar.check { color: red; font-weight: bold; }
+
+  #board-outer { display: flex; align-items: center; }
+
+  .rank-labels {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-around;
+    height: calc(8 * var(--sq));
+    width: 24px;
+    font-size: 0.85rem;
+    user-select: none;
+  }
+
+  .rank-labels span, .file-labels span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .file-labels {
+    display: flex;
+    justify-content: space-around;
+    width: calc(8 * var(--sq));
+    height: 22px;
+    font-size: 0.85rem;
+    user-select: none;
+    margin-left: 24px;
+  }
+
+  #board {
+    display: grid;
+    grid-template-columns: repeat(8, var(--sq));
+    grid-template-rows: repeat(8, var(--sq));
+    border: 2px solid #000;
+    cursor: pointer;
+  }
+
+  .sq {
+    width: var(--sq);
+    height: var(--sq);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .sq.light { background: #fff; }
+  .sq.dark  { background: #888; }
+  .sq.selected { background: #aaa !important; outline: 3px solid #000; outline-offset: -3px; }
+  .sq.valid-move::after {
+    content: '';
+    position: absolute;
+    width: 30%;
+    height: 30%;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.35);
+    pointer-events: none;
+  }
+  .sq.valid-capture::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 3px solid rgba(0,0,0,0.5);
+    pointer-events: none;
+  }
+  .sq.in-check { background: #ccc !important; outline: 3px solid red; outline-offset: -3px; }
+
+  .piece {
+    font-size: calc(var(--sq) * 0.7);
+    line-height: 1;
+    user-select: none;
+    cursor: grab;
+  }
+
+  #controls { display: flex; gap: 10px; }
+
+  button {
+    font-family: serif;
+    font-size: 0.9rem;
+    padding: 6px 16px;
+    border: 1px solid #000;
+    background: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: #eee; }
+
+  #move-list-wrap { text-align: left; width: calc(8 * var(--sq) + 24px); }
+  #move-list-label { font-size: 0.75rem; margin-bottom: 4px; }
+  #move-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    font-size: 0.8rem;
+    max-height: 50px;
+    overflow-y: auto;
+  }
+</style>
+</head>
+<body>
+
+<h1>Шахова дошка</h1>
+
+<div id="game-wrapper">
+  <div id="status-bar">Хід білих</div>
+  <div id="board-outer">
+    <div class="rank-labels" id="rank-labels"></div>
+    <div>
+      <div id="board"></div>
+      <div class="file-labels" id="file-labels"></div>
+    </div>
+  </div>
+  <div id="controls">
+    <button onclick="resetBoard()">Нова гра</button>
+    <button onclick="undoMove()">Скасувати хід</button>
+  </div>
+  <div id="move-list-wrap">
+    <div id="move-list-label">ХОДИ</div>
+    <div id="move-list"></div>
+  </div>
+</div>
+
+<script>
+
+const UNICODE = {
+  wK:'♔', wQ:'♕', wR:'♖', wB:'♗', wN:'♘', wP:'♙',
+  bK:'♚', bQ:'♛', bR:'♜', bB:'♝', bN:'♞', bP:'♟'
+};
+
+// ПОЧАТКОВА ПОЗИЦІЯ
+const INIT_FEN_BOARD = [
+  ['bR','bN','bB','bQ','bK','bB',null,'bR'],
+  ['bP','bP','bP',null,'bP','bP','bP','bP'],
+  [null,null,null,null,null,'bN',null,null],
+  [null,null,'bB',null,'bP',null,null,null],
+  [null,null,null,'wP','wP',null,null,null],
+  [null,null,'wN',null,null,'wN',null,null],
+  ['wP','wP','wP',null,null,'wP','wP','wP'],
+  ['wR',null,'wB','wQ','wK',null,null,'wR'],
+];
+
+let board, turn, selected, history, moveList;
+
+function initState() {
+  board = INIT_FEN_BOARD.map(r => [...r]);
+  turn = 'w';
+  selected = null;
+  history = [];
+  moveList = [];
+}
+
+const inBounds = (r,c) => r>=0&&r<8&&c>=0&&c<8;
+const color = p => p ? p[0] : null;
+const type  = p => p ? p[1] : null;
+const enemy = (p,t) => p && color(p) !== t;
+const ally  = (p,t) => p && color(p) === t;
+const coord = (r,c) => 'abcdefgh'[c] + (8-r);
+
+function kingPos(b, t) {
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++) if(b[r][c]===t+'K') return [r,c];
+  return null;
+}
+
+function isAttacked(b, r, c, byColor) {
+  // пішаки
+  const pd = byColor==='w'?1:-1;
+  for(const dc of [-1,1]) {
+    const rr=r+pd, cc=c+dc;
+    if(inBounds(rr,cc) && b[rr][cc]===byColor+'P') return true;
+  }
+  // Кінь 
+  for(const [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+    const rr=r+dr,cc=c+dc;
+    if(inBounds(rr,cc)&&b[rr][cc]===byColor+'N') return true;
+  }
+  // король
+  for(let dr=-1;dr<=1;dr++) for(let dc=-1;dc<=1;dc++) {
+    if(!dr&&!dc) continue;
+    const rr=r+dr,cc=c+dc;
+    if(inBounds(rr,cc)&&b[rr][cc]===byColor+'K') return true;
+  }
+  // тура/королева (пряма)
+  for(const [dr,dc] of [[-1,0],[1,0],[0,-1],[0,1]]) {
+    let rr=r+dr,cc=c+dc;
+    while(inBounds(rr,cc)) {
+      const p=b[rr][cc];
+      if(p) { if(p===byColor+'R'||p===byColor+'Q') return true; break; }
+      rr+=dr; cc+=dc;
+    }
+  }
+  // слон/королева (діагональ)
+  for(const [dr,dc] of [[-1,-1],[-1,1],[1,-1],[1,1]]) {
+    let rr=r+dr,cc=c+dc;
+    while(inBounds(rr,cc)) {
+      const p=b[rr][cc];
+      if(p) { if(p===byColor+'B'||p===byColor+'Q') return true; break; }
+      rr+=dr; cc+=dc;
+    }
+  }
+  return false;
+}
+
+function inCheck(b, t) {
+  const kp = kingPos(b,t);
+  return kp && isAttacked(b, kp[0], kp[1], t==='w'?'b':'w');
+}
+
+function pseudoMoves(b, r, c) {
+  const p = b[r][c]; if(!p) return [];
+  const t = color(p), pt = type(p);
+  const moves = [];
+  const add = (tr,tc) => { if(inBounds(tr,tc)&&!ally(b[tr][tc],t)) moves.push([tr,tc]); };
+  const slide = dirs => {
+    for(const [dr,dc] of dirs) {
+      let rr=r+dr,cc=c+dc;
+      while(inBounds(rr,cc)) {
+        if(ally(b[rr][cc],t)) break;
+        moves.push([rr,cc]);
+        if(b[rr][cc]) break;
+        rr+=dr; cc+=dc;
+      }
+    }
+  };
+  if(pt==='P') {
+    const dir=t==='w'?-1:1, startRow=t==='w'?6:1;
+    if(inBounds(r+dir,c)&&!b[r+dir][c]) {
+      moves.push([r+dir,c]);
+      if(r===startRow&&!b[r+2*dir]?.[c]) moves.push([r+2*dir,c]);
+    }
+    for(const dc of [-1,1]) {
+      const rr=r+dir,cc=c+dc;
+      if(inBounds(rr,cc)&&enemy(b[rr][cc],t)) moves.push([rr,cc]);
+    }
+  } else if(pt==='N') {
+    for(const [dr,dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) add(r+dr,c+dc);
+  } else if(pt==='B') slide([[-1,-1],[-1,1],[1,-1],[1,1]]);
+  else if(pt==='R') slide([[-1,0],[1,0],[0,-1],[0,1]]);
+  else if(pt==='Q') slide([[-1,-1],[-1,1],[1,-1],[1,1],[-1,0],[1,0],[0,-1],[0,1]]);
+  else if(pt==='K') {
+    for(let dr=-1;dr<=1;dr++) for(let dc=-1;dc<=1;dc++) if(dr||dc) add(r+dr,c+dc);
+  }
+  return moves;
+}
+
+function legalMoves(b, r, c) {
+  const t = color(b[r][c]);
+  return pseudoMoves(b,r,c).filter(([tr,tc]) => {
+    const nb = b.map(row=>[...row]);
+    nb[tr][tc]=nb[r][c]; nb[r][c]=null;
+    return !inCheck(nb,t);
+  });
+}
+
+function hasAnyLegal(b, t) {
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++) if(color(b[r][c])===t && legalMoves(b,r,c).length>0) return true;
+  return false;
+}
+
+// RENDER 
+function render() {
+  const boardEl = document.getElementById('board');
+  boardEl.innerHTML = '';
+  const validTargets = selected ? legalMoves(board, selected[0], selected[1]) : [];
+  const [kR, kC] = inCheck(board, turn) ? kingPos(board, turn) : [-1,-1];
+
+  for(let r=0;r<8;r++) {
+    for(let c=0;c<8;c++) {
+      const sq = document.createElement('div');
+      sq.className = 'sq ' + ((r+c)%2===0?'light':'dark');
+      sq.dataset.r = r; sq.dataset.c = c;
+
+      if(selected && selected[0]===r && selected[1]===c) sq.classList.add('selected');
+      if(r===kR && c===kC) sq.classList.add('in-check');
+
+      const isTarget = validTargets.some(([tr,tc])=>tr===r&&tc===c);
+      if(isTarget) sq.classList.add(board[r][c] ? 'valid-capture' : 'valid-move');
+
+      if(board[r][c]) {
+        const span = document.createElement('span');
+        span.className = 'piece';
+        span.textContent = UNICODE[board[r][c]];
+        sq.appendChild(span);
+      }
+      sq.addEventListener('click', () => handleClick(r,c));
+      boardEl.appendChild(sq);
+    }
+  }
+
+  const statusEl = document.getElementById('status-bar');
+  const check = inCheck(board, turn);
+  const anyLegal = hasAnyLegal(board, turn);
+  if(!anyLegal && check) {
+    statusEl.textContent = (turn==='b'?'Білі':'Чорні') + ' перемогли! Мат ♚';
+    statusEl.className = 'check';
+  } else if(!anyLegal) {
+    statusEl.textContent = 'Пат! Нічия.';
+    statusEl.className = '';
+  } else if(check) {
+    statusEl.textContent = 'Шах! Хід ' + (turn==='w'?'білих':'чорних');
+    statusEl.className = 'check';
+  } else {
+    statusEl.textContent = 'Хід ' + (turn==='w'?'білих':'чорних');
+    statusEl.className = '';
+  }
+
+  const mlEl = document.getElementById('move-list');
+  mlEl.innerHTML = moveList.map((m,i)=>`<span>${Math.floor(i/2)+1+(i%2?'.':'.')}${m}</span>`).join('');
+  mlEl.scrollLeft = mlEl.scrollWidth;
+}
+
+function handleClick(r,c) {
+  if(!hasAnyLegal(board,turn)) return; // game over
+  const p = board[r][c];
+
+  if(selected) {
+    const [sr,sc] = selected;
+    const legal = legalMoves(board,sr,sc);
+    const isLegal = legal.some(([tr,tc])=>tr===r&&tc===c);
+    if(isLegal) {
+      // запис переміщення
+      const notation = UNICODE[board[sr][sc]] + coord(sr,sc) + (board[r][c]?'x':'') + coord(r,c);
+      history.push({ board: board.map(row=>[...row]), turn, moveList: [...moveList] });
+      board[r][c] = board[sr][sc];
+      board[sr][sc] = null;
+      //перетворення пішака (автоматичне перетворення на ферзя)
+      if((board[r][c]==='wP'&&r===0)||(board[r][c]==='bP'&&r===7)) board[r][c]=board[r][c][0]+'Q';
+      moveList.push(notation);
+      turn = turn==='w'?'b':'w';
+      selected = null;
+    } else if(p && color(p)===turn) {
+      selected = [r,c];
+    } else {
+      selected = null;
+    }
+  } else {
+    if(p && color(p)===turn) selected = [r,c];
+  }
+  render();
+}
+
+function resetBoard() {
+  initState();
+  render();
+}
+
+function undoMove() {
+  if(history.length===0) return;
+  const prev = history.pop();
+  board = prev.board;
+  turn = prev.turn;
+  moveList = prev.moveList;
+  selected = null;
+  render();
+}
+
+// LABELS 
+function buildLabels() {
+  const ranks = document.getElementById('rank-labels');
+  for(let r=0;r<8;r++) {
+    const s = document.createElement('span');
+    s.textContent = 8-r;
+    ranks.appendChild(s);
+  }
+  const files = document.getElementById('file-labels');
+  for(const f of 'abcdefgh') {
+    const s = document.createElement('span');
+    s.textContent = f;
+    files.appendChild(s);
+  }
+}
+
+buildLabels();
+initState();
+render();
+</script>
+</body>
+</html>
